@@ -6,7 +6,21 @@
   SLOTS = [48, 144, 240, 336, 432];
 const yFor = (r) => 660 - r * 54;
 const yardY = (r) => 660 - r * 58,
-  yardMode = (s) => !s.filled.some(Boolean);
+  yardMode = (s) => !delivery(s) && !s.filled.some(Boolean);
+const delivery = s => s.level >= 3 && s.level <= 5;
+function coolers(s) {
+  if(s.level!==5)return [{x:s.filled.filter(Boolean).length%2 ? 384 : 96, slot:-1}];
+  const open=SLOTS.map((_,i)=>i).filter(i=>!s.filled[i]);
+  return open.length?[{x:96,slot:open.at(-1)},...(open.length>1?[{x:384,slot:open[0]}]:[])]:[];
+}
+function loadParcel(s){
+  if(s.row!==4 || s.hop || s.parcel)return;
+  const bin=coolers(s).find(b=>Math.abs(s.x-b.x)<=22);
+  if(bin)s.parcel={...bin};
+}
+function refuse(s,text){s.message=text;s.messageUntil=s.time+2;return false;}
+const patrolX=s=>48+384-Math.abs((s.levelTime*(s.level===5?99:72))%768-384);
+const catBlocks=(s,i)=>delivery(s)&&s.level>=4&&!(s.decoyUntil>s.levelTime)&&Math.abs(SLOTS[i]-patrolX(s))<=64;
 const floorY = (s, r) => (yardMode(s) ? yardY(r) : yFor(r));
 const yardRows = [1, 2, 4, 5, 7, 8];
 function yardLizards(s) {
@@ -197,6 +211,7 @@ function create(seed = 0, { ruleset = "production", level = 1 } = {}) {
   };
 }
 function spawn(s) {
+  if(delivery(s)||s.parcel)s.parcel=null;
   s.row = 0;
   s.x = 240;
   s.hop = null;
@@ -204,6 +219,7 @@ function spawn(s) {
 }
 function nextLevel(s) {
   s.level++;
+  if(s.decoyUntil)delete s.decoyUntil;
   s.trafficTime = 0;
   s.platformTime = 0;
   s.cleared = [];
@@ -303,6 +319,9 @@ function press(s, dir, repeat = false) {
   if (x < 24 || x > 456 || row < 0 || row > 9) return false;
   if (row === 9 && !yardMode(s)) {
     let i = porchAt(x);
+    if(delivery(s)&&!s.parcel)return refuse(s,'Pick up a porch cola at the cooler.');
+    if(catBlocks(s,i))return refuse(s,'Cat on the step! Wait, or kick a pebble.');
+    if(s.level===5&&s.parcel.slot!==i)return refuse(s,'Your Classmate is at porch '+(s.parcel.slot+1)+'.');
     if (i < 0 || s.filled[i]) {
       s.message = i < 0 ? 'Between porches — line up with a number.' : 'Already home here — aim for an open number.';
       s.messageUntil = s.time + 2.5;
@@ -348,6 +367,7 @@ const colaActive = (s) =>
 function kick(s) {
   if (s.status !== "playing" || !s.kicks || !available(s)) return false;
   s.kicks = 0;
+  if(delivery(s)&&s.level>=4&&s.row===8)s.decoyUntil=s.levelTime+3;
   s.kickTime = 0.55;
   s.powerLock = 3;
   let f = foot(s);
@@ -383,14 +403,14 @@ function powers(s) {
       drink(s);
     }
   }
-  if (catLevel(s) && !s.catDone && s.levelTime >= 10 && available(s)) {
+  if (!delivery(s) && catLevel(s) && !s.catDone && s.levelTime >= 10 && available(s)) {
     s.catDone = true;
     for (let l of lizards(s)) if (l.row === s.catRow) s.cleared.push(l.id);
     s.cat = 1.6;
     s.powerLock = 4;
   }
   if (
-    !yardMode(s) &&
+    !yardMode(s) && !delivery(s) &&
     s.cola.start === null &&
     s.levelTime >= 6 &&
     available(s) &&
@@ -422,6 +442,7 @@ function advance(s, dt) {
     if (!frozen) s.trafficTime += STEP;
     s.platformTime += STEP;
     powers(s);
+    if(delivery(s))loadParcel(s);
     s.protection = Math.max(0, s.protection - STEP);
     if (s.remaining <= 0) {
       die(s, "time");
@@ -433,6 +454,7 @@ function advance(s, dt) {
       s.x = s.hop.toX;
       s.row = s.hop.toRow;
       s.hop = null;
+      if(delivery(s))loadParcel(s);
       arrive(s);
     }
     if (s.status !== "playing") break;
@@ -881,12 +903,59 @@ function drawToss() {
   sprite("cola", 0, 0, 41);
   ctx.restore();
 }
+const stageNames=['Cola Run','Cat Crossing','Classmate Orders'];
+const inks=['#a64137','#326c65','#7a526a','#466c90','#a56427'];
+function plaque(x,y,w,h,fill,edge='#573e30',r=6){
+  ctx.fillStyle=fill;ctx.strokeStyle=edge;ctx.lineWidth=2;ctx.beginPath();ctx.roundRect(x,y,w,h,r);ctx.fill();ctx.stroke();
+}
+function lettering(text,x,y,size,color='#fff1cf'){
+  ctx.textAlign='center';ctx.font=`bold ${size}px Georgia`;ctx.fillStyle=color;ctx.fillText(text,x,y);
+}
+function deliveryScenery(){
+  ctx.save();
+  // A striped soda-counter valance, built around the existing house window.
+  const accent=['#a64137','#326c65','#7a526a'][s.level-3];
+  plaque(5,7,470,41,accent);for(let i=0;i<20;i++){
+    plaque(6+i*23.4,42,23.4,10,i%2?accent:'#ffe1a3',accent,[0,0,6,6]);
+  }
+  lettering('✦   '+stageNames[s.level-3].toUpperCase()+'   ✦',240,35,24);
+  coolers(s).forEach(({x,slot})=>{
+    const y=yFor(4);ellipse(x,y+5,38,8,'#37452b60');
+    plaque(x-28,y-24,56,30,'#ad4539');plaque(x-32,y-29,64,10,'#f7e1a5');
+    lettering(slot<0?'COLA':'№ '+(slot+1),x,y-3,16);sprite('cola',x-12,y-26,26);
+  });
+  if(s.level===5)SLOTS.forEach((x,i)=>{
+    if(s.filled[i])return;
+    // Five waiting Classmates: hair, complexions, glasses and shirt colors vary.
+    const y=yFor(9)-20,skin=['#98603e','#f0bc8d','#b47b58','#df9f76','#85563e'][i];
+    plaque(x-14,y-13,28,14,inks[i]);ellipse(x,y-25,12,14,'#483329');ellipse(x,y-22,10,10,skin);
+    ellipse(x-5,y-32,6,3,'#483329');for(const dx of [-4,4])ellipse(x+dx,y-23,1.3,1.8,'#342a21');
+    if(i===2||i===4){ctx.strokeStyle='#39302c';for(const dx of [-4,4]){ctx.beginPath();ctx.arc(x+dx,y-23,3.5,0,7);ctx.stroke();}}
+    ctx.strokeStyle='#643d29';ctx.beginPath();ctx.arc(x,y-19,3,0,Math.PI);ctx.stroke();
+    if(s.parcel?.slot===i){plaque(x-24,y+8,48,28,inks[i]);lettering('№ '+(i+1),x,y+29,18);}
+  });
+  if(s.level>=4){
+    const off=s.decoyUntil>s.levelTime;
+    for(let i=0;i<5;i++)if(catBlocks(s,i)&&!s.filled[i]){
+      plaque(SLOTS[i]-32,yFor(9)+12,64,15,'#623d31');lettering('WAIT',SLOTS[i],yFor(9)+24,12);
+    }
+    sprite('cat',off?455:patrolX(s),off?110:yFor(9)-12,60);
+  }
+  ctx.restore();
+}
+function deliveryCue(){
+  if(!s.parcel)return s.level===5?'Choose a cooler. Match its number to a Classmate.':'Hop onto the red cooler for a porch cola.';
+  if(s.level===5)return 'Cola for porch '+(s.parcel.slot+1)+' · slip past the cat.';
+  if(s.level===4)return 'Wait for the cat, or kick a pebble from the bank.';
+  return 'Cola aboard! Ride the logs to any open porch.';
+}
 function draw() {
   ctx.clearRect(0, 0, 480, 720);
   ctx.drawImage(art.yard, 0, 0, 480, 720);
   destinations();
   if (!yardMode(s)) water();
   drawToss();
+  if(delivery(s))deliveryScenery();
   for (let lane of yardMode(s)
     ? yardRows.map((row, i) => ({ row, dir: i % 2 ? -1 : 1 }))
     : config(s.level).traffic) {
@@ -952,6 +1021,7 @@ function draw() {
   else ctx.drawImage(art["mrs-sawyer"], -32, (-1419 * 108) / 1435, 64, 108);
   ctx.restore();
   all.filter((l) => l.y >= f.y).forEach(lizard);
+  if(delivery(s)&&s.parcel){sprite('cola',f.x+22,f.y-jump-40,35);if(s.level===5){plaque(f.x+12,f.y-jump-52,19,19,inks[s.parcel.slot]);lettering(String(s.parcel.slot+1),f.x+21,f.y-jump-37,14);}}
   // Planted-foot marker is the exact 14px collision footprint, especially on logs.
   ellipse(f.x, f.y, 7, 3, "#fff0ce88");
   if (s.kickTime > 0) {
@@ -1000,11 +1070,13 @@ function draw() {
     ctx.fillText(s.speech, x, y + 24);
   }
   $("hearts").textContent = "♥".repeat(s.lives) + "♡".repeat(3 - s.lives);
+  if(delivery(s))$("level").parentNode.style.width='min(100vw,max(280px,var(--cw)))';
+  else if($("level").parentNode.style.width)$("level").parentNode.style.removeProperty('width');
   $("level").textContent =
     "LEVEL " +
     s.level +
     " · " +
-    (yardMode(s) ? "YARD ESCAPE" : config(s.level).name.toUpperCase());
+    (delivery(s)?stageNames[s.level-3].toUpperCase():yardMode(s) ? "YARD ESCAPE" : config(s.level).name.toUpperCase());
   $("timer").textContent =
     "CROSSING " + Math.ceil(Math.max(0, s.remaining)) + "s";
   $("timer").style.color = s.remaining < 10 ? "#b63327" : "";
@@ -1024,6 +1096,7 @@ function draw() {
         s.message !== "Hop to the porch"
       ? s.message
       : "";
+  if(delivery(s)&&s.status==='playing'&&!(s.time<s.messageUntil&&/^(Cat on|Your Classmate|Pick up|Caught|Missed|Time’s)/.test(s.message)))$("note").textContent=deliveryCue();
   panels();
 }
 function frame(t) {
